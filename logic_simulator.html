@@ -237,7 +237,7 @@
     <div class="app-wordmark">
       <div class="wm-nav">
         <a class="back-link-wm" href="index.html">← Tools</a>
-        <span style="font-weight:400;color:#3d3d4e;text-transform:none;letter-spacing:0;font-size:0.65rem;">v2.1</span>
+        <span style="font-weight:400;color:#3d3d4e;text-transform:none;letter-spacing:0;font-size:0.65rem;">v2.2</span>
       </div>
       <span id="appWordmark">Logic Circuit Simulator</span>
     </div>
@@ -341,7 +341,7 @@ const STRINGS = {
     clockStop:   '⏸ Stop',
     hintDefault: 'Click a palette item, then click the canvas to place it.',
     hints: {
-      select: 'Click to select · Shift+click multi-select · Drag to move · Click output pin (gold) to wire · Del to delete',
+      select: 'Click to select · Shift+click multi-select · Drag to move · Click output pin (gold) to wire · Del to delete · Two-finger scroll or Space+drag to pan · Pinch to zoom',
       label:  'Click on canvas to place a text label · type text · Enter to confirm',
     },
     placeHint:   type => `Click the canvas to place a ${type}.`,
@@ -368,7 +368,7 @@ const STRINGS = {
     clockStop:   '⏸ Stopp',
     hintDefault: 'Palette-Element anklicken, dann auf die Zeichenfläche klicken.',
     hints: {
-      select: 'Klicken zum Auswählen · Shift+Klick für Mehrfachauswahl · Ziehen zum Verschieben · Ausgangs-Pin (gold) anklicken zum Verdrahten · Entf zum Löschen',
+      select: 'Klicken zum Auswählen · Shift+Klick für Mehrfachauswahl · Ziehen zum Verschieben · Ausgangs-Pin (gold) anklicken zum Verdrahten · Entf zum Löschen · Zwei-Finger-Scrollen oder Leertaste+Ziehen zum Verschieben der Ansicht · Pinch zum Zoomen',
       label:  'Auf die Zeichenfläche klicken um eine Beschriftung zu setzen · Text eingeben · Enter zum Bestätigen',
     },
     placeHint:   type => `Zeichenfläche anklicken um ${type} zu platzieren.`,
@@ -881,7 +881,7 @@ function onLabelPointerDown(ev, id) {
     const c = componentById(sid) || labels.find(l => l.id === sid);
     return c ? { id: sid, origX: c.x, origY: c.y } : null;
   }).filter(Boolean);
-  dragState = { startX: p.x, startY: p.y, snapshot, moved: false };
+  dragState = { startX: p.x, startY: p.y, cx0: ev.clientX, cy0: ev.clientY, snapshot, moved: false };
   window.addEventListener('pointermove', onComponentDragMove);
   window.addEventListener('pointerup', onComponentDragUp);
 }
@@ -899,13 +899,13 @@ function onComponentPointerDown(ev, id) {
       const c = componentById(sid) || labels.find(l => l.id === sid);
       return c ? { id: sid, origX: c.x, origY: c.y } : null;
     }).filter(Boolean);
-    dragState = { startX: p.x, startY: p.y, snapshot, moved: false };
+    dragState = { startX: p.x, startY: p.y, cx0: ev.clientX, cy0: ev.clientY, snapshot, moved: false, middle: true };
     window.addEventListener('pointermove', onComponentDragMove);
     window.addEventListener('pointerup', onMiddleComponentDragUp);
     return;
   }
+  if (isPanStart(ev)) { startCtrlPan(ev); ev.stopPropagation(); return; }
   if (ev.button !== 0) return;
-  if (ev.ctrlKey) { startCtrlPan(ev); ev.stopPropagation(); return; }
   if (wireDraft || tool === 'place') return;
   if (svgPtrs.size >= 2) return;
   ev.stopPropagation();
@@ -922,16 +922,18 @@ function onComponentPointerDown(ev, id) {
     const c = componentById(sid) || labels.find(l => l.id === sid);
     return c ? { id: sid, origX: c.x, origY: c.y } : null;
   }).filter(Boolean);
-  dragState = { startX: p.x, startY: p.y, snapshot, moved: false };
+  dragState = { startX: p.x, startY: p.y, cx0: ev.clientX, cy0: ev.clientY, snapshot, moved: false };
   window.addEventListener('pointermove', onComponentDragMove);
   window.addEventListener('pointerup', onComponentDragUp);
 }
 
 function onComponentDragMove(ev) {
   if (!dragState) return;
+  // Button released outside the window → we never got pointerup; finish now
+  if (ev.buttons === 0) { if (dragState.middle) finishMiddleComponentDrag(); else onComponentDragUp(); return; }
   const p = svgPoint(ev);
   const dx = p.x - dragState.startX, dy = p.y - dragState.startY;
-  if (Math.abs(dx) > 3 || Math.abs(dy) > 3) dragState.moved = true;
+  if (Math.hypot(ev.clientX - dragState.cx0, ev.clientY - dragState.cy0) > 4) dragState.moved = true;
   if (dragState.moved) {
     dragState.snapshot.forEach(m => {
       const c = componentById(m.id);
@@ -973,8 +975,8 @@ function deleteSelected() {
 }
 
 function onSvgPointerDown(ev) {
+  if (isPanStart(ev)) { startCtrlPan(ev); return; }
   if (ev.button !== 0) return;
-  if (ev.ctrlKey) { startCtrlPan(ev); return; }
   if (wireDraft) return;
   if (svgPtrs.size >= 2) return;
   if (ev.target.closest('g[data-comp-id]')) return;
@@ -988,6 +990,7 @@ function onSvgPointerDown(ev) {
 
 function onSelectionDragMove(ev) {
   if (!selectionDrag) return;
+  if (ev.buttons === 0) { onSelectionDragUp(ev); return; }
   const p = svgPoint(ev);
   selectionDrag.x = Math.min(p.x, selectionDrag.x0); selectionDrag.y = Math.min(p.y, selectionDrag.y0);
   selectionDrag.w = Math.abs(p.x - selectionDrag.x0); selectionDrag.h = Math.abs(p.y - selectionDrag.y0);
@@ -1518,22 +1521,33 @@ document.getElementById('btnZoomReset').addEventListener('click', fitToComponent
 // synthetically, so we can't use ev.ctrlKey to distinguish user intent in wheel events.
 let ctrlKeyDown = false;
 
-// Scroll = zoom (always); Ctrl + scroll = pan
+// Trackpad: two-finger scroll = pan, pinch = zoom.
+// Mouse wheel (or Ctrl/⌘ + wheel) = zoom; Shift + wheel = pan.
+function isMouseWheel(ev) {
+  if (ev.deltaMode !== 0) return true;                  // Firefox mouse wheel: line mode
+  if (ev.deltaX !== 0) return false;                     // sideways motion → trackpad
+  // Chrome/Safari: trackpads report wheelDeltaY = -3·deltaY; wheel notches don't
+  if (ev.wheelDeltaY) return Math.abs(Math.abs(ev.wheelDeltaY) - 3 * Math.abs(ev.deltaY)) > 1;
+  return false;
+}
 document.getElementById('circuitSvg').addEventListener('wheel', (ev) => {
   ev.preventDefault();
-  if (ctrlKeyDown) {
-    // Physical Ctrl held → pan
+  // ev.ctrlKey is set synthetically for trackpad pinch, and for a real Ctrl + wheel
+  const zoom = ev.ctrlKey || ev.metaKey || (!ev.shiftKey && isMouseWheel(ev));
+  if (!zoom) {
     const r = document.getElementById('circuitSvg').getBoundingClientRect();
     const mult = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 400 : 1;
     vbX += ev.deltaX * mult * (vbW / r.width);
     vbY += ev.deltaY * mult * (vbH / r.height);
     updateViewBox();
   } else {
-    // No Ctrl → zoom centered on cursor (includes trackpad pinch via synthetic ctrlKey)
+    // Zoom centered on cursor
     const p = svgPoint(ev);
     const factor = ev.deltaMode === 1
-      ? Math.pow(1.15, ev.deltaY)    // mouse wheel: discrete 15% step per click
-      : Math.pow(1.002, ev.deltaY);  // trackpad: pixel-smooth
+      ? Math.pow(1.15, ev.deltaY)                                  // Firefox wheel: 15% per notch
+      : ev.ctrlKey && !ctrlKeyDown
+        ? Math.pow(1.01, ev.deltaY)                                // trackpad pinch: small deltas
+        : Math.pow(1.15, Math.sign(ev.deltaY) * Math.min(Math.abs(ev.deltaY) / 100, 3)); // wheel notch
     zoomBy(factor, p.x, p.y);
   }
 }, { passive: false });
@@ -1543,6 +1557,7 @@ document.getElementById('circuitSvg').addEventListener('wheel', (ev) => {
 let middlePan = null;
 function onMiddlePanMove(ev) {
   if (!middlePan) return;
+  if (ev.buttons === 0) { endMiddlePan(); return; }
   const sc = vbW / middlePan.svgW;
   vbX = middlePan.vbX0 - (ev.clientX - middlePan.x0) * sc;
   vbY = middlePan.vbY0 - (ev.clientY - middlePan.y0) * sc;
@@ -1550,6 +1565,9 @@ function onMiddlePanMove(ev) {
 }
 function onMiddlePanUp(ev) {
   if (ev.button !== 1) return;
+  endMiddlePan();
+}
+function endMiddlePan() {
   middlePan = null;
   document.getElementById('circuitSvg').style.cursor = '';
   window.removeEventListener('pointermove', onMiddlePanMove);
@@ -1568,14 +1586,25 @@ document.getElementById('circuitSvg').addEventListener('pointerdown', ev => {
 // Middle mouse on component drag → clean up dragState without switch-toggle
 function onMiddleComponentDragUp(ev) {
   if (ev.button !== 1) return;
+  finishMiddleComponentDrag();
+}
+function finishMiddleComponentDrag() {
   window.removeEventListener('pointermove', onComponentDragMove);
   window.removeEventListener('pointerup', onMiddleComponentDragUp);
   if (dragState?.moved) pushHistory();
   dragState = null;
 }
 
-// Ctrl + left drag → pan canvas (works over components and empty canvas)
+// Ctrl + click-drag or Space + drag → pan canvas (works over components and empty canvas).
+// On macOS Ctrl+click is a secondary click (button 2 in some browsers), so accept both.
 let ctrlPan = null;
+let spaceDown = false;
+function isPanStart(ev) {
+  return (ev.button === 0 || ev.button === 2) && (ev.ctrlKey || spaceDown);
+}
+// Never show the browser context menu on the canvas (Ctrl+click on macOS would open it
+// and swallow the pointerup, leaving a pan stuck)
+document.getElementById('circuitSvg').addEventListener('contextmenu', ev => ev.preventDefault());
 function startCtrlPan(ev) {
   ev.preventDefault();
   const r = document.getElementById('circuitSvg').getBoundingClientRect();
@@ -1587,31 +1616,37 @@ function startCtrlPan(ev) {
 }
 function onCtrlPanMove(ev) {
   if (!ctrlPan) return;
+  if (ev.buttons === 0) { onCtrlPanUp(); return; }
   const sc = vbW / ctrlPan.svgW;
   vbX = ctrlPan.vbX0 - (ev.clientX - ctrlPan.x0) * sc;
   vbY = ctrlPan.vbY0 - (ev.clientY - ctrlPan.y0) * sc;
   updateViewBox();
 }
-function onCtrlPanUp(ev) {
-  if (ev.button !== 0) return;
+function onCtrlPanUp() {
   ctrlPan = null;
   document.getElementById('circuitSvg').classList.remove('pan-drag');
+  if (ctrlKeyDown || spaceDown) document.getElementById('circuitSvg').classList.add('pan-ready');
   window.removeEventListener('pointermove', onCtrlPanMove);
   window.removeEventListener('pointerup', onCtrlPanUp);
 }
-// Ctrl key state + grab cursor hint while Ctrl is held
+// Ctrl / Space key state + grab cursor hint while held
+const isTyping = ev => ['INPUT', 'SELECT', 'TEXTAREA'].includes(ev.target.tagName);
 window.addEventListener('keydown', ev => {
-  if (ev.key === 'Control') {
-    ctrlKeyDown = true;
-    document.getElementById('circuitSvg').classList.add('pan-ready');
-  }
+  if (ev.key === 'Control') ctrlKeyDown = true;
+  else if (ev.key === ' ' && !isTyping(ev)) { ev.preventDefault(); spaceDown = true; }
+  else return;
+  if (!ctrlPan) document.getElementById('circuitSvg').classList.add('pan-ready');
 });
 window.addEventListener('keyup', ev => {
-  if (ev.key === 'Control') {
-    ctrlKeyDown = false;
-    document.getElementById('circuitSvg').classList.remove('pan-ready');
-    document.getElementById('circuitSvg').classList.remove('pan-drag');
-  }
+  if (ev.key === 'Control') ctrlKeyDown = false;
+  else if (ev.key === ' ') spaceDown = false;
+  else return;
+  if (!ctrlKeyDown && !spaceDown) document.getElementById('circuitSvg').classList.remove('pan-ready');
+});
+// Keys released while the window was in the background never send keyup
+window.addEventListener('blur', () => {
+  ctrlKeyDown = spaceDown = false;
+  document.getElementById('circuitSvg').classList.remove('pan-ready', 'pan-drag');
 });
 
 // Pinch zoom + 2-finger pan (touch)
