@@ -1702,6 +1702,20 @@ if (_storedLang === 'de') { lang = 'de'; document.getElementById('langSelect').v
 buildPalette();
 pushHistory();
 setTool('select');
+
+// A circuit can be passed in the link: logic_simulator.html#c=<base64url of the circuit JSON>
+function loadCircuitFromHash() {
+  const m = /^#c=([A-Za-z0-9_-]+)$/.exec(location.hash);
+  if (!m) return;
+  try {
+    const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+    const bytes = Uint8Array.from(atob(b64), ch => ch.charCodeAt(0));
+    applyCircuitData(JSON.parse(new TextDecoder().decode(bytes)));
+    fitToComponents();
+  } catch (e) { alert(S().loadError); }
+}
+loadCircuitFromHash();
+window.addEventListener('hashchange', loadCircuitFromHash);
 </script>
 </body>
 </html>
