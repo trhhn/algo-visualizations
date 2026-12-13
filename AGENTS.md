@@ -8,7 +8,7 @@ Live: https://trhhn.github.io/algo-visualizations/ (Einstieg ist `index.html`).
 
 - **Öffentliches** GitHub-Repo `trhhn/algo-visualizations`. Hier nichts Privates ablegen, also keine Stimmaufnahmen, Videos, Klausuren oder Lösungen, die nicht öffentlich sein sollen.
 - **Deploy = Push auf `main`.** GitHub Pages (legacy, Branch `main`, Pfad `/`) baut automatisch. Prüfen: `gh api repos/trhhn/algo-visualizations/pages/builds/latest --jq '.status,.commit'`.
-- **Push nur als `trhhn`.** Mit dem Account `ngtdev` gibt es 403. Am besten den Account nur für den einen Befehl nehmen, ohne global umzuschalten:
+- **Push nur als `trhhn`.** Mit anderen Accounts gibt es 403. Am besten den Account nur für den einen Befehl nehmen, ohne global umzuschalten:
   ```bash
   git -c credential.helper= -c "credential.helper=!f() { echo username=trhhn; echo password=\$(gh auth token --user trhhn); }; f" push origin main
   ```
